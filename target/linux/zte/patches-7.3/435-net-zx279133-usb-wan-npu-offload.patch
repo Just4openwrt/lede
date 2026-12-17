@@ -14,7 +14,6 @@ internal GE PHY 10 loopback channel:
 - Isolate USB vport 47 from MTK/QCA Wi-Fi WOE tables, XDP/XSK, and tstats=NULL
   per-CPU stats updates while integrating SMAC0 RED telemetry into SE-DDR.
 
-Signed-off-by: OpenWrt ZTE ZX279133 Maintainers <maintainers@immortalwrt.org>
 Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
 
 --- a/drivers/net/ethernet/zte/Makefile
@@ -27,7 +26,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
 +	       zx279133-ptp.o zx279133-usb.o
  
  npu-y += zx279133-host.o zx279133-native.o zx279133-meter.o zx279133-qos.o \
- 	 zx279133-seddr.o zx279133-wifi.o zx279133-woe.o zx279133-qca-woe.o
+ 	 zx279133-wifi.o zx279133-woe.o zx279133-qca-woe.o
 --- a/include/linux/zte_nppt_offload.h
 +++ b/include/linux/zte_nppt_offload.h
 @@ -50,6 +50,7 @@
@@ -38,7 +37,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  
  enum zx279133_flow_port {
  	ZX279133_FLOW_PORT_NONE,
-@@ -197,4 +198,7 @@
+@@ -196,4 +197,7 @@
  int zte_nppt_sync_wan_ports(struct zte_nppt *np, struct zte_npu_wan_ports_req *req);
  int zte_nppt_tun_op(struct zte_nppt *np, struct zte_npu_tun_op_req *req);
  bool zte_nppt_is_wifi_dev(struct zte_nppt *np, struct net_device *dev);
@@ -994,7 +993,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  #define ZX279133_WIFI_VPORT_COUNT	32U
  #define ZX279133_WIFI_MAX_WCIDS		1024U
  #define ZX279133_WIFI_MAX_STA_SLOTS	148U /* SDT 0x67: 1200/8 = 150 (148..149 MC/BC) */
-@@ -115,6 +118,7 @@
+@@ -118,6 +121,7 @@
  	bool explicit_reg;
  	bool up;
  	bool is_wan;
@@ -1002,7 +1001,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  	bool hw_programmed;
  	bool isolate;
  	bool hairpin_cpu;
-@@ -135,6 +139,13 @@
+@@ -138,6 +142,13 @@
  };
  
  int zx279133_wifi_init(struct zx279133_eth *eth);
@@ -1024,9 +1023,9 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  #include "zx279133-wifi.h"
 +#include "zx279133-usb.h"
  #include "zx279133-qos.h"
- #include "zx279133-seddr.h"
  
-@@ -1018,6 +1019,7 @@
+ /* Rear PPU Instruction SRAM Partitioning (mcode_intel.bin 12,288 / 16,384 slots):
+@@ -1017,6 +1018,7 @@
  	u8 primary_xmac_index;
  	u8 primary_hw_port;
  	struct zx279133_phys_port phys_ports[ZX279133_MAX_PHYS_PORTS];
@@ -1034,7 +1033,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  	struct net_device *pon_ndev;
  	struct zx279133_netdev_stats pon_stats;
  	struct zx279133_netdev_stats stats;
-@@ -1232,6 +1234,7 @@
+@@ -1216,6 +1218,7 @@
  	bool se_hash_prepared;
  	bool se_age_done;
  	bool ppu_mcode_prepared;
@@ -1042,7 +1041,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  	u32 ppu_firmware_crc32;
  	bool vid_key_active;
  	bool ppu_version_valid;
-@@ -1589,6 +1592,7 @@
+@@ -1573,6 +1576,7 @@
  void zx279133_flow_offload_flush(struct zx279133_eth *eth);
  int zx279133_flow_offload_reset(struct zx279133_eth *eth);
  bool zx279133_flow_offload_active(struct zx279133_eth *eth);
@@ -1052,7 +1051,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  				   enum tc_setup_type type, void *type_data);
 --- a/drivers/net/ethernet/zte/zx279133-qos.h
 +++ b/drivers/net/ethernet/zte/zx279133-qos.h
-@@ -52,6 +52,7 @@
+@@ -62,6 +62,7 @@
  struct zte_npu_qos_op_req;
  
  bool zx279133_qos_enabled(void);
@@ -1094,6 +1093,72 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  	return NULL;
  }
  
+@@ -1226,7 +1237,7 @@
+ 	const struct zte_npu_qos_telemetry *cached;
+ 	u64 ul_bytes = 0, dl_bytes = 0, now_ns;
+ 	bool hw_ready, sample_red, red_aborted = false;
+-	bool has_pon, multi_port;
++	bool has_pon, multi_port, usb_ul_active;
+ 	u8 pon_mode, primary_xmac;
+ 	unsigned int p, q;
+ 	u32 epoch;
+@@ -1263,6 +1274,15 @@
+ 		if (eth->has_pon_port && pon)
+ 			ul_bytes += zx279133_qos_dev_tx_bytes(pon);
+ 	}
++	if (READ_ONCE(eth->usb.smac0_active)) {
++		struct net_device *usb_dev;
++
++		rcu_read_lock();
++		usb_dev = rcu_dereference(eth->usb.usb_ndev);
++		if (usb_dev)
++			ul_bytes += zx279133_qos_dev_tx_bytes(usb_dev);
++		rcu_read_unlock();
++	}
+ 	if (eth->ndev) {
+ 		if (!eth->multi_port_mode ||
+ 		    test_bit(eth->primary_hw_port, &eth->multi_wan_ports))
+@@ -1286,6 +1306,8 @@
+ 	hw_ready = eth->hardware_prepared;
+ 	has_pon = eth->has_pon_port;
+ 	multi_port = eth->multi_port_mode;
++	usb_ul_active = READ_ONCE(eth->usb.smac0_active) &&
++			zx279133_qos_port_shaped(eth, 0);
+ 	primary_xmac = eth->primary_xmac_index;
+ 	pon_mode = READ_ONCE(eth->pon_mode);
+ 	epoch = READ_ONCE(eth->qos.telem_epoch);
+@@ -1347,8 +1369,30 @@
+ 			}
+ 		}
+ 
++		if (!red_aborted && usb_ul_active) {
++			for (q = 0; q < 8; q++) {
++				struct zte_nppt_red_usage_full u;
++				u32 cur;
++
++				if (!READ_ONCE(eth->qos.telem_hw_open)) {
++					red_aborted = true;
++					break;
++				}
++				if (zx279133_native_red_usage_full_get(
++					    eth, 320U + q, &u))
++					continue;
++				cur = u.output_self_raw;
++				snap.usch_red_qlen_sum += cur;
++				if (cur > snap.usch_red_qlen_max)
++					snap.usch_red_qlen_max = cur;
++				if (cur > snap.usch_q_blocks[q])
++					snap.usch_q_blocks[q] =
++						min_t(u32, cur, U16_MAX);
++			}
++		}
++
+ 		for (p = 0; !red_aborted && p <= 5; p++) {
+-			if (p == wan_ssch)
++			if (p == wan_ssch || (usb_ul_active && p == 0))
+ 				continue;
+ 			if (!multi_port && p != 4)
+ 				continue;
 --- a/drivers/net/ethernet/zte/zx279133-np.c
 +++ b/drivers/net/ethernet/zte/zx279133-np.c
 @@ -1032,6 +1032,12 @@
@@ -1256,7 +1321,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  int zx279133_np_qca_woe_mode_sync_locked(struct zx279133_eth *eth, bool active)
  {
  	u32 gate;
-@@ -7867,6 +8006,67 @@
+@@ -7869,6 +8008,67 @@
  	return 0;
  }
  
@@ -1324,7 +1389,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  static int zx279133_ppu_mcode_prepare(struct zx279133_eth *eth)
  {
  	const struct firmware *fw;
-@@ -7881,6 +8081,7 @@
+@@ -7883,6 +8083,7 @@
  	int ret;
  
  	WRITE_ONCE(eth->ppu_firmware_crc32, 0);
@@ -1332,7 +1397,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  	WRITE_ONCE(eth->vid_key_active, false);
  	WRITE_ONCE(eth->ipv6_vid_key_active, false);
  	eth->ppu_version_valid = false;
-@@ -8031,6 +8232,9 @@
+@@ -8033,6 +8234,9 @@
  		ret = zx279133_ppu_wifi_d15_prepare(eth, fw);
  		if (ret)
  			goto out_gate;
@@ -1342,7 +1407,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  		if (eth->zx201_tagging) {
  			ret = zx279133_ppu_companion_prepare(eth, fw);
  			if (ret)
-@@ -8154,6 +8358,7 @@
+@@ -8156,6 +8360,7 @@
  {
  	if (READ_ONCE(eth->ppu_sqm_ext_active))
  		(void)zx279133_ppu_sqm_hooks_set(eth, false);
@@ -1352,7 +1417,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  	eth->ppu_wifi_d15_loaded = false;
 --- a/drivers/net/ethernet/zte/zx279133-idm.c
 +++ b/drivers/net/ethernet/zte/zx279133-idm.c
-@@ -1178,6 +1178,7 @@
+@@ -1215,6 +1215,7 @@
  		bool lan_source;
  		bool valid_dma;
  		bool xdp_ran = false;
@@ -1360,7 +1425,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  
  		desc = eth->rx_descs + queue * ZX279133_IDM_RX_RING_SIZE +
  			desc_index;
-@@ -1189,6 +1190,9 @@
+@@ -1226,6 +1227,9 @@
  		eth->rx_cons[queue] = (eth->rx_cons[queue] + 1) &
  					      (ZX279133_IDM_RX_RING_SIZE - 1);
  		dma_rmb();
@@ -1368,9 +1433,9 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
 +			     ZX279133_PPU_META3_USB_MASK) ==
 +			    ZX279133_PPU_META3_USB_MAGIC;
  		valid_dma = eth->xsk_pool ||
- 			    (dma >= ZX279133_IDM_RX_PAYLOAD_OFFSET &&
+ 			    (dma >= PAGE_SIZE + ZX279133_IDM_RX_PAYLOAD_OFFSET &&
  			     IS_ALIGNED(dma - ZX279133_IDM_RX_PAYLOAD_OFFSET,
-@@ -1346,7 +1350,7 @@
+@@ -1383,7 +1387,7 @@
  			xsk_buff_set_size(xdp, len);
  			xsk_buff_dma_sync_for_cpu(xdp);
  			data = xdp->data;
@@ -1379,7 +1444,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  			    ((word1 >> 16) & 0x3fU) < ZX279133_WIFI_VPORT_BASE)
  				xdp_prog = rcu_dereference_bh(eth->xdp_prog);
  			if (xdp_prog) {
-@@ -1433,7 +1437,7 @@
+@@ -1470,7 +1474,7 @@
  		zx279133_idm_rx_prefetch_payload(page);
  		data = page_address(page) + ZX279133_IDM_RX_PAYLOAD_OFFSET;
  
@@ -1388,7 +1453,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  		    ((word1 >> 16) & 0x3fU) < ZX279133_WIFI_VPORT_BASE) {
  			struct bpf_prog *xdp_prog =
  				rcu_dereference_bh(eth->xdp_prog);
-@@ -1524,11 +1528,11 @@
+@@ -1561,11 +1565,11 @@
  				    (eth->woe_ext_desc_32b &&
  				     ((src_wifi >= 49U && src_wifi <= 54U) ||
  				      (src_wifi >= ZX279133_WIFI_VPORT_BASE &&
@@ -1402,7 +1467,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  			    zx279133_idm_rx_try_tun(eth, tun_ctx, secondary,
  						    queue, page, data, len,
  						    word1, desc, stats))
-@@ -1575,6 +1579,16 @@
+@@ -1612,6 +1616,16 @@
  				READ_ONCE(eth->wifi_woe_ppu_armed) ||
  				rcu_access_pointer(eth->woe_rx_client) != NULL);
  
@@ -1419,7 +1484,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  			if (static_branch_unlikely(&zte_wifi_offload_needed_key) ||
  			    woe_active) {
  				u32 meta0_wifi = le32_to_cpu(READ_ONCE(desc->metadata[0]));
-@@ -1691,8 +1705,21 @@
+@@ -1728,8 +1742,21 @@
  				goto release_desc;
  			}
  
@@ -1443,7 +1508,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  				if (eth->woe_ext_desc_32b) {
  					if (!zx279133_qca_woe_rx_copy(eth, napi,
  								      desc, skb))
-@@ -1825,7 +1852,8 @@
+@@ -1862,7 +1889,8 @@
  							       skb);
  			skb->protocol = eth_type_trans(skb, rx_ndev);
  			napi_gro_receive(napi, skb);
@@ -1453,7 +1518,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  		}
  		goto release_desc;
  
-@@ -3022,6 +3050,96 @@
+@@ -3059,6 +3087,96 @@
  }
  EXPORT_SYMBOL_GPL(zx279133_idm_omci_xmit_ppu);
  
@@ -1550,7 +1615,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  int zx279133_idm_wifi_xmit_ppu(struct zx279133_eth *eth, struct sk_buff *skb,
  			       u8 vport)
  {
-@@ -3068,7 +3186,12 @@
+@@ -3105,7 +3223,12 @@
  	desc->metadata[0] = cpu_to_le32(ZX279133_IDM_TX_CONTROL);
  	desc->metadata[1] = cpu_to_le32(ZX279133_IDM_TX_META1_WIFI_UP |
  					((u32)(vport & 0x3fU) << 16));
@@ -1890,7 +1955,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  		return -EINVAL;
  	rcu_read_lock();
  	eth = rcu_dereference(zx279133_wifi_primary_eth);
-@@ -1917,7 +2046,7 @@
+@@ -2074,7 +2203,7 @@
  				bool mul_ok = false;
  				bool want_mul =
  					snap.vport >= ZX279133_WIFI_VPORT_BASE &&
@@ -1899,7 +1964,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  					READ_ONCE(eth->wifi_slots[snap.vport -
  						ZX279133_WIFI_VPORT_BASE].mc2uc);
  
-@@ -2587,6 +2716,9 @@
+@@ -2828,6 +2957,9 @@
  
  	if (!dev || !net_eq(dev_net(dev), &init_net))
  		return NOTIFY_DONE;
@@ -1909,7 +1974,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  	if (ops && ops->netdev_event)
  		ops->netdev_event(eth, event, dev);
  	return NOTIFY_DONE;
-@@ -2738,10 +2870,10 @@
+@@ -2978,10 +3110,10 @@
  	seq_puts(s, "vport\tifname\tband\trole\tup\tflags\tbssid\tup_ppu_pkts\tup_ppu_bytes\tup_punt_pkts\tdn_xmit_pkts\tdn_xmit_bytes\tdn_drops\n");
  
  	mutex_lock(&zx279133_wifi_reg_lock);
@@ -1989,7 +2054,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  int zx279133_flow_offload_reset(struct zx279133_eth *eth)
  {
  	struct zte_nppt *np = eth->flow_offload;
-@@ -556,6 +584,18 @@
+@@ -554,6 +582,18 @@
  }
  EXPORT_SYMBOL_GPL(zte_nppt_is_wifi_dev);
  
@@ -2008,7 +2073,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  bool zx279133_nppt_dev_owned(struct zte_nppt *np, struct net_device *dev)
  {
  	struct zx279133_eth *eth = np ? np->eth : NULL;
-@@ -563,7 +603,8 @@
+@@ -561,7 +601,8 @@
  
  	if (!eth || !dev)
  		return false;
@@ -2018,7 +2083,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  		return true;
  	if (eth->multi_port_mode) {
  		for (depth = 0; dev && is_vlan_dev(dev) && depth < 4; depth++)
-@@ -587,7 +628,8 @@
+@@ -585,7 +626,8 @@
   */
  static enum zx279133_flow_port
  zx279133_flow_dev_vlan_port(struct zx279133_eth *eth, struct net_device *dev,
@@ -2028,7 +2093,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  			    int *pon_rc)
  {
  	unsigned long wan_vports;
-@@ -599,6 +641,26 @@
+@@ -597,6 +639,26 @@
  		*pon_rc = 0;
  	if (!eth || !dev || !gemport)
  		return ZX279133_FLOW_PORT_NONE;
@@ -2055,7 +2120,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  	{
  		u8 wifi_vport = 0;
  		bool wifi_wan = false;
-@@ -747,7 +809,8 @@
+@@ -745,7 +807,8 @@
  zx279133_flow_dev_port(struct zx279133_eth *eth, struct net_device *dev,
  		       u16 *gemport)
  {
@@ -2065,7 +2130,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  }
  
  enum zx279133_flow_port zte_nppt_dev_port(struct zte_nppt *np,
-@@ -761,7 +824,7 @@
+@@ -759,7 +822,7 @@
  					       u16 vid, u16 *port)
  {
  	return zx279133_flow_dev_vlan_port(np ? np->eth : NULL, dev, vid, 0,
@@ -2074,7 +2139,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  }
  EXPORT_SYMBOL_GPL(zte_nppt_dev_vlan_port);
  
-@@ -771,7 +834,7 @@
+@@ -769,7 +832,7 @@
  						   u8 *pon_tcont, int *pon_rc)
  {
  	return zx279133_flow_dev_vlan_port(np ? np->eth : NULL, dev, vid, pcp,
@@ -2083,7 +2148,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  }
  EXPORT_SYMBOL_GPL(zte_nppt_dev_vlan_port_pon);
  EXPORT_SYMBOL_GPL(zte_nppt_dev_port);
-@@ -3547,9 +3610,24 @@
+@@ -3544,9 +3607,24 @@
  		unsigned long wan_mask = READ_ONCE(eth->multi_wan_ports);
  		u8 active_wan = zx279133_multi_active_wan_port(eth);
  		struct net_device *pon = READ_ONCE(eth->pon_ndev);
@@ -2109,7 +2174,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  		    (wan_mask & BIT(zx279133_pon_hw_port(eth))) &&
  		    req->active_count < ZTE_NPU_WAN_MAX_PORTS)
  			strscpy(req->active_ifnames[req->active_count++],
-@@ -3658,6 +3736,22 @@
+@@ -3655,6 +3733,22 @@
  	if (eth->multi_port_mode) {
  		u8 hw_port = 0;
  
@@ -2132,7 +2197,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  		ret = zx279133_wan_resolve_hw_port(eth, raw_name, wan,
  						   &hw_port);
  		if (ret)
-@@ -3716,13 +3810,39 @@
+@@ -3713,13 +3807,39 @@
  	case ZTE_NPU_WAN_OP_SYNC:
  		if (eth->multi_port_mode) {
  			unsigned long new_mask = 0;
@@ -2172,7 +2237,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  				r = zx279133_wan_resolve_hw_port(
  					eth, req->ifnames[i], true, &hw_port);
  				if (r) {
-@@ -3738,7 +3858,7 @@
+@@ -3735,7 +3855,7 @@
  			 * clearing existing WAN roles so the dataplane is not
  			 * dropped to an empty wan_mask.
  			 */
@@ -2181,7 +2246,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  				ret = first_err;
  			} else {
  				ret = zx279133_multi_port_wan_sync_mask(
-@@ -4041,6 +4161,12 @@
+@@ -4061,6 +4181,12 @@
  		    (wan_mask & BIT(zx279133_pon_hw_port(eth))))
  			n += sysfs_emit_at(buf, n, "%s ",
  					   pon ? pon->name : "pon");
@@ -2194,7 +2259,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  		if (eth->ndev && (wan_mask & BIT(eth->primary_hw_port)))
  			n += sysfs_emit_at(buf, n, "%s ", eth->ndev->name);
  		for (i = 0; i < ARRAY_SIZE(eth->phys_ports); i++) {
-@@ -4095,6 +4221,14 @@
+@@ -4115,6 +4241,14 @@
  		struct net_device *base_dev = NULL;
  		u8 hw_port = 0;
  
@@ -2228,8 +2293,8 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  				     zte_nppt_qos_split_enabled(offload->np);
  	}
  	if (*pppoe_sid && *ingress != ZX279133_FLOW_PORT_LAN) {
-@@ -2366,6 +2367,8 @@
- 			true);
+@@ -2353,6 +2354,8 @@
+ 	}
  	__module_get(THIS_MODULE);
  	entry->module_pinned = true;
 +	entry->rx_counted = true;
@@ -2237,7 +2302,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  	zx279133_clients_sync(offload);
  	mutex_unlock(&offload->lock);
  	return 0;
-@@ -2522,6 +2525,10 @@
+@@ -2507,6 +2510,10 @@
  	zte_nppt_wanid_put(offload->np, entry->wanid, entry->nat_users);
  	if (zte_nppt_host_put(offload->np, entry->host))
  		dev_warn(offload->dev, "Host deletion failed; npu retained the slot\n");
@@ -2248,7 +2313,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  	if (retire) {
  		/* Only cookie, identity and the final delta survive; no HW resources. */
  		entry->host = NULL;
-@@ -2777,8 +2784,8 @@
+@@ -2762,8 +2769,8 @@
  	struct flow_block_cb *block_cb;
  	flow_setup_cb_t *cb = zx279133_flow_block_cb;
  
@@ -2259,7 +2324,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  	    f->binder_type != FLOW_BLOCK_BINDER_TYPE_CLSACT_INGRESS)
  		return -EOPNOTSUPP;
  	f->driver_block_list = &offload->block_cb_list;
-@@ -2866,17 +2873,36 @@
+@@ -2851,17 +2858,36 @@
  	void (*cleanup)(struct flow_block_cb *block_cb))
  {
  	struct zx279133_flow_offload *offload, *target = NULL;
@@ -2298,7 +2363,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  			kref_get(&offload->ref);
  			target = offload;
  			break;
-@@ -3297,7 +3323,7 @@
+@@ -3272,7 +3298,7 @@
  					(new_spec.egress == ZX279133_FLOW_PORT_LAN ||
  					 new_spec.wan_egress_ssch) &&
  					new_spec.gemport >= 16U &&
@@ -2307,76 +2372,6 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  		if (!split || !entry->spec.data.prio_explicit) {
  			new_spec.data.prio_explicit = false;
  			new_spec.data.egress_queue = zx279133_sqm_queue(
---- a/drivers/net/ethernet/zte/zx279133-seddr.c
-+++ b/drivers/net/ethernet/zte/zx279133-seddr.c
-@@ -218,7 +218,7 @@
- 	struct zte_seddr_sqm_telemetry __iomem *out;
- 	u64 ul_bytes = 0, dl_bytes = 0;
- 	bool hw_ready, sample_red, red_aborted = false;
--	bool has_pon, multi_port;
-+	bool has_pon, multi_port, usb_ul_active;
- 	u8 pon_mode, primary_xmac;
- 	unsigned int p, q;
- 	u32 seq;
-@@ -260,6 +260,15 @@
- 		if (eth->has_pon_port && pon)
- 			ul_bytes += zx279133_seddr_dev_tx_bytes(pon);
- 	}
-+	if (READ_ONCE(eth->usb.smac0_active)) {
-+		struct net_device *usb_dev;
-+
-+		rcu_read_lock();
-+		usb_dev = rcu_dereference(eth->usb.usb_ndev);
-+		if (usb_dev)
-+			ul_bytes += zx279133_seddr_dev_tx_bytes(usb_dev);
-+		rcu_read_unlock();
-+	}
- 	if (eth->ndev) {
- 		if (!eth->multi_port_mode ||
- 		    test_bit(eth->primary_hw_port, &eth->multi_wan_ports))
-@@ -285,6 +294,8 @@
- 	hw_ready = eth->hardware_prepared;
- 	has_pon = eth->has_pon_port;
- 	multi_port = eth->multi_port_mode;
-+	usb_ul_active = READ_ONCE(eth->usb.smac0_active) &&
-+			zx279133_qos_port_shaped(eth, 0);
- 	primary_xmac = eth->primary_xmac_index;
- 	pon_mode = READ_ONCE(eth->pon_mode);
- 	sample_red = hw_ready && eth->red_prepared &&
-@@ -346,9 +357,32 @@
- 			}
- 		}
- 
-+		if (!red_aborted && usb_ul_active) {
-+			for (q = 0; q < 8; q++) {
-+				struct zte_nppt_red_usage_full u;
-+				u32 cur;
-+
-+				if (READ_ONCE(eth->se_ddr_stopping) ||
-+				    !READ_ONCE(eth->se_ddr_prepared)) {
-+					red_aborted = true;
-+					break;
-+				}
-+				if (zx279133_native_red_usage_full_get(
-+					    eth, 320U + q, &u))
-+					continue;
-+				cur = u.output_self_raw;
-+				snap.usch_red_qlen_sum += cur;
-+				if (cur > snap.usch_red_qlen_max)
-+					snap.usch_red_qlen_max = cur;
-+				if (cur > snap.usch_q_blocks[q])
-+					snap.usch_q_blocks[q] =
-+						min_t(u32, cur, U16_MAX);
-+			}
-+		}
-+
- 		/* Active LAN SSCH ports (0..5); strictly skip Port 8 (RED 384..391) */
- 		for (p = 0; !red_aborted && p <= 5; p++) {
--			if (p == wan_ssch)
-+			if (p == wan_ssch || (usb_ul_active && p == 0))
- 				continue;
- 			if (!multi_port && p != 4)
- 				continue;
 --- a/drivers/net/ethernet/zte/zx279133-main.c
 +++ b/drivers/net/ethernet/zte/zx279133-main.c
 @@ -283,6 +283,9 @@
@@ -2389,7 +2384,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  	if (eth->multi_port_mode)
  		zx279133_wan_port_schedule_sync(eth);
  
-@@ -312,6 +315,7 @@
+@@ -319,6 +322,7 @@
  	zx279133_ptp_stop(eth);
  	zx279133_xmac_set_enabled(eth, false);
  	zx279133_flow_offload_flush(eth);
@@ -2397,7 +2392,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  	if (READ_ONCE(eth->ppu_sqm_ext_active))
  		(void)zx279133_ppu_sqm_hooks_set(eth, false);
  	zx279133_qos_stop(eth);
-@@ -1016,7 +1020,8 @@
+@@ -1023,7 +1027,8 @@
  	if (netif_is_bridge_master(base))
  		return true;
  	if (base == eth->ndev || base == eth->lan_ndev ||
@@ -2407,7 +2402,7 @@ Signed-off-by: coolsnowwolf <coolsnowwolf@gmail.com>
  		return true;
  	for (i = 0; i < ARRAY_SIZE(eth->phys_ports); i++) {
  		if (READ_ONCE(eth->phys_ports[i].ndev) == base)
-@@ -2213,6 +2218,10 @@
+@@ -2179,6 +2184,10 @@
  		return dev_err_probe(dev, ret,
  				     "failed to register companion mini-OLT netdev\n");
  
